@@ -1,3 +1,5 @@
+import '../models/emergency_alert.dart';
+import '../services/emergency_alert_service.dart';
 import 'dart:async';
 
 import 'package:flutter/material.dart';
@@ -6,6 +8,7 @@ import 'package:geolocator/geolocator.dart';
 import '../models/accident_event.dart';
 import '../services/location_service.dart';
 import '../services/event_storage_service.dart';
+import '../services/ble_service.dart';
 import 'event_history_screen.dart';
 
 class AersHomePage extends StatefulWidget {
@@ -33,6 +36,16 @@ class _AersHomePageState extends State<AersHomePage> {
   double? latitude;
   double? longitude;
   bool isGettingLocation = false;
+
+  // ==============================
+  // BLE STATE
+  // ==============================
+
+  final BleService _bleService = BleService();
+
+  bool isBleScanning = false;
+  bool isBleConnected = false;
+  String bleStatus = 'Offline';
 
   // ==============================
   // ACCIDENT EVENTS
@@ -70,6 +83,169 @@ class _AersHomePageState extends State<AersHomePage> {
         ..clear()
         ..addAll(savedEvents);
     });
+  }
+
+  // ==============================
+  // BLE SCANNING
+  // ==============================
+
+  Future<void> _scanForBleDevices() async {
+    if (isBleScanning) return;
+
+    setState(() {
+      isBleScanning = true;
+      bleStatus = 'Scanning...';
+      isBleConnected = false;
+    });
+
+    try {
+      final devices = await _bleService.scanForDevices();
+
+      if (!mounted) return;
+
+      setState(() {
+        isBleScanning = false;
+
+        if (devices.isEmpty) {
+          bleStatus = 'ESP32 not found';
+          isBleConnected = false;
+        } else {
+          bleStatus = '${devices.length} BLE device(s) found';
+          isBleConnected = false;
+        }
+      });
+
+      if (devices.isNotEmpty) {
+        _showBleDevices(devices);
+      }
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        isBleScanning = false;
+        bleStatus = 'Bluetooth unavailable';
+        isBleConnected = false;
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to scan for Bluetooth devices.'),
+        ),
+      );
+    }
+  }
+
+  // ==============================
+  // SHOW BLE DEVICES
+  // ==============================
+
+  void _showBleDevices(List<dynamic> devices) {
+    showModalBottomSheet(
+      context: context,
+      showDragHandle: true,
+      builder: (context) {
+        return SafeArea(
+          child: Padding(
+            padding: const EdgeInsets.fromLTRB(18, 8, 18, 24),
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              crossAxisAlignment: CrossAxisAlignment.start,
+              children: [
+                const Text(
+                  'Nearby BLE Devices',
+                  style: TextStyle(
+                    fontSize: 20,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+
+                const SizedBox(height: 6),
+
+                Text(
+                  'Select an ESP32 device to connect.',
+                  style: TextStyle(
+                    color: Colors.grey.shade600,
+                  ),
+                ),
+
+                const SizedBox(height: 16),
+
+                ...devices.map(
+                      (result) {
+                    final device = result.device;
+
+                    return ListTile(
+                      contentPadding: EdgeInsets.zero,
+                      leading: const CircleAvatar(
+                        child: Icon(Icons.bluetooth),
+                      ),
+                      title: Text(
+                        device.platformName.isNotEmpty
+                            ? device.platformName
+                            : 'Unknown BLE Device',
+                      ),
+                      subtitle: Text(
+                        device.remoteId.toString(),
+                      ),
+                      trailing: const Icon(
+                        Icons.arrow_forward_ios,
+                        size: 16,
+                      ),
+                      onTap: () async {
+                        Navigator.pop(context);
+
+                        await _connectToBleDevice(device);
+                      },
+                    );
+                  },
+                ),
+              ],
+            ),
+          ),
+        );
+      },
+    );
+  }
+
+  // ==============================
+  // BLE CONNECTION
+  // ==============================
+
+  Future<void> _connectToBleDevice(dynamic device) async {
+    setState(() {
+      bleStatus = 'Connecting...';
+      isBleScanning = false;
+    });
+
+    try {
+      await _bleService.connect(device);
+
+      if (!mounted) return;
+
+      setState(() {
+        isBleConnected = true;
+        bleStatus = 'ESP32 connected';
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('BLE device connected successfully.'),
+        ),
+      );
+    } catch (e) {
+      if (!mounted) return;
+
+      setState(() {
+        isBleConnected = false;
+        bleStatus = 'Connection failed';
+      });
+
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Unable to connect to BLE device.'),
+        ),
+      );
+    }
   }
 
   // ==============================
@@ -188,13 +364,21 @@ class _AersHomePageState extends State<AersHomePage> {
     });
 
     if (latitude != null && longitude != null) {
+      final EmergencyAlert alert =
+      EmergencyAlertService.createAlert(
+        latitude: latitude!,
+        longitude: longitude!,
+        severity: 'HIGH',
+        confidence: 0.94,
+      );
+
       accidentEvents.add(
         AccidentEvent(
-          timestamp: DateTime.now(),
-          severity: 'HIGH',
-          confidence: 0.94,
-          latitude: latitude!,
-          longitude: longitude!,
+          timestamp: alert.timestamp,
+          severity: alert.severity,
+          confidence: alert.confidence,
+          latitude: alert.latitude,
+          longitude: alert.longitude,
           responseStatus: 'Alert transmitted',
         ),
       );
@@ -202,9 +386,12 @@ class _AersHomePageState extends State<AersHomePage> {
       await EventStorageService.saveEvents(
         accidentEvents,
       );
+
+      debugPrint('========== AERS EMERGENCY ALERT ==========');
+      debugPrint(alert.formattedPayload);
+      debugPrint('==========================================');
     }
   }
-
   // ==============================
   // CANCEL ACCIDENT
   // ==============================
@@ -261,6 +448,7 @@ class _AersHomePageState extends State<AersHomePage> {
   @override
   void dispose() {
     _timer?.cancel();
+    _bleService.dispose();
     super.dispose();
   }
 
@@ -321,11 +509,6 @@ class _AersHomePageState extends State<AersHomePage> {
         child: Column(
           crossAxisAlignment: CrossAxisAlignment.stretch,
           children: [
-
-            // ==========================================
-            // HEADER
-            // ==========================================
-
             const Text(
               'Accident Emergency Response System',
               style: TextStyle(
@@ -346,10 +529,7 @@ class _AersHomePageState extends State<AersHomePage> {
 
             const SizedBox(height: 20),
 
-            // ==========================================
             // SYSTEM STATUS
-            // ==========================================
-
             Container(
               padding: const EdgeInsets.all(20),
               decoration: BoxDecoration(
@@ -369,9 +549,7 @@ class _AersHomePageState extends State<AersHomePage> {
                       shape: BoxShape.circle,
                     ),
                     child: Icon(
-                      alertSent
-                          ? Icons.warning_amber_rounded
-                          : accidentDetected
+                      alertSent || accidentDetected
                           ? Icons.warning_amber_rounded
                           : Icons.shield_outlined,
                       size: 32,
@@ -421,10 +599,6 @@ class _AersHomePageState extends State<AersHomePage> {
 
             const SizedBox(height: 24),
 
-            // ==========================================
-            // CONNECTION STATUS TITLE
-            // ==========================================
-
             const Text(
               'CONNECTION STATUS',
               style: TextStyle(
@@ -436,32 +610,17 @@ class _AersHomePageState extends State<AersHomePage> {
 
             const SizedBox(height: 10),
 
-            // ==========================================
-            // ESP32
-            // ==========================================
-
-            _ConnectionCard(
-              icon: Icons.bluetooth,
-              title: 'ESP32 / Bluetooth',
-              subtitle: 'Disconnected',
-              statusColor: Colors.red,
-              statusText: 'OFFLINE',
-            ),
+            // ESP32 / BLE
+            _BleConnectionCard(),
 
             const SizedBox(height: 10),
 
-            // ==========================================
             // GPS
-            // ==========================================
-
             _GpsCard(),
 
             const SizedBox(height: 10),
 
-            // ==========================================
             // INTERNET
-            // ==========================================
-
             _ConnectionCard(
               icon: Icons.wifi_rounded,
               title: 'Internet',
@@ -478,10 +637,7 @@ class _AersHomePageState extends State<AersHomePage> {
 
             const SizedBox(height: 24),
 
-            // ==========================================
             // ACCIDENT DETECTED
-            // ==========================================
-
             if (accidentDetected)
               Container(
                 padding: const EdgeInsets.all(22),
@@ -594,10 +750,7 @@ class _AersHomePageState extends State<AersHomePage> {
                 ),
               ),
 
-            // ==========================================
             // ACCIDENT VERIFIED
-            // ==========================================
-
             if (alertSent)
               Container(
                 padding: const EdgeInsets.all(22),
@@ -675,10 +828,7 @@ class _AersHomePageState extends State<AersHomePage> {
 
             const SizedBox(height: 18),
 
-            // ==========================================
             // CURRENT EVENT
-            // ==========================================
-
             Container(
               padding: const EdgeInsets.all(18),
               decoration: BoxDecoration(
@@ -716,10 +866,7 @@ class _AersHomePageState extends State<AersHomePage> {
 
             const SizedBox(height: 18),
 
-            // ==========================================
             // EVENT HISTORY
-            // ==========================================
-
             OutlinedButton.icon(
               onPressed: openEventHistory,
               icon: const Icon(Icons.history),
@@ -743,10 +890,7 @@ class _AersHomePageState extends State<AersHomePage> {
 
             const SizedBox(height: 12),
 
-            // ==========================================
             // SIMULATE ACCIDENT
-            // ==========================================
-
             if (!accidentDetected && !alertSent)
               SizedBox(
                 width: double.infinity,
@@ -771,10 +915,7 @@ class _AersHomePageState extends State<AersHomePage> {
                 ),
               ),
 
-            // ==========================================
             // RESET
-            // ==========================================
-
             if (alertSent)
               SizedBox(
                 width: double.infinity,
@@ -796,6 +937,140 @@ class _AersHomePageState extends State<AersHomePage> {
               ),
           ],
         ),
+      ),
+    );
+  }
+
+  // ==========================================
+  // BLE CONNECTION CARD
+  // ==========================================
+
+  Widget _BleConnectionCard() {
+    final Color statusColor = isBleConnected
+        ? Colors.green
+        : isBleScanning
+        ? Colors.orange
+        : Colors.red;
+
+    final String statusText = isBleConnected
+        ? 'CONNECTED'
+        : isBleScanning
+        ? 'SCANNING'
+        : 'OFFLINE';
+
+    return Container(
+      padding: const EdgeInsets.all(16),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(
+          color: Colors.grey.shade200,
+        ),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              Container(
+                width: 44,
+                height: 44,
+                decoration: BoxDecoration(
+                  color: statusColor.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Icon(
+                  Icons.bluetooth,
+                  color: statusColor,
+                ),
+              ),
+
+              const SizedBox(width: 12),
+
+              Expanded(
+                child: Column(
+                  crossAxisAlignment:
+                  CrossAxisAlignment.start,
+                  children: [
+                    const Text(
+                      'ESP32 / Bluetooth',
+                      style: TextStyle(
+                        fontWeight: FontWeight.bold,
+                        fontSize: 15,
+                      ),
+                    ),
+                    const SizedBox(height: 3),
+                    Text(
+                      bleStatus,
+                      style: TextStyle(
+                        color: statusColor,
+                        fontSize: 13,
+                        fontWeight: FontWeight.w600,
+                      ),
+                    ),
+                  ],
+                ),
+              ),
+
+              Container(
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 9,
+                  vertical: 5,
+                ),
+                decoration: BoxDecoration(
+                  color: statusColor.withOpacity(0.08),
+                  borderRadius: BorderRadius.circular(20),
+                ),
+                child: Text(
+                  statusText,
+                  style: TextStyle(
+                    color: statusColor,
+                    fontSize: 9,
+                    fontWeight: FontWeight.bold,
+                  ),
+                ),
+              ),
+            ],
+          ),
+
+          const SizedBox(height: 10),
+
+          SizedBox(
+            width: double.infinity,
+            child: OutlinedButton.icon(
+              onPressed:
+              isBleScanning ? null : _scanForBleDevices,
+              icon: isBleScanning
+                  ? const SizedBox(
+                width: 16,
+                height: 16,
+                child: CircularProgressIndicator(
+                  strokeWidth: 2,
+                ),
+              )
+                  : const Icon(
+                Icons.bluetooth_searching,
+                size: 18,
+              ),
+              label: Text(
+                isBleScanning
+                    ? 'Scanning for devices...'
+                    : 'Scan for ESP32',
+              ),
+              style: OutlinedButton.styleFrom(
+                foregroundColor: Colors.red.shade700,
+                side: BorderSide(
+                  color: Colors.red.shade200,
+                ),
+                padding: const EdgeInsets.symmetric(
+                  vertical: 12,
+                ),
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(12),
+                ),
+              ),
+            ),
+          ),
+        ],
       ),
     );
   }
@@ -927,7 +1202,10 @@ class _AersHomePageState extends State<AersHomePage> {
                   strokeWidth: 2,
                 ),
               )
-                  : const Icon(Icons.refresh, size: 18),
+                  : const Icon(
+                Icons.refresh,
+                size: 18,
+              ),
               label: Text(
                 isGettingLocation
                     ? 'Updating location...'
