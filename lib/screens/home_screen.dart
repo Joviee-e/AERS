@@ -123,7 +123,7 @@ class _AersHomePageState extends State<AersHomePage> {
 
       setState(() {
         isBleScanning = false;
-        bleStatus = 'Bluetooth unavailable';
+        bleStatus = 'Hardware connection pending';
         isBleConnected = false;
       });
 
