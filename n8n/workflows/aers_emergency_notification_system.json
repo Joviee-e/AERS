@@ -1,0 +1,650 @@
+{
+  "name": "AERS - Emergency Notification System",
+  "nodes": [
+    {
+      "parameters": {
+        "httpMethod": "POST",
+        "path": "aers-emergency",
+        "responseMode": "responseNode",
+        "options": {
+          "rawBody": true
+        }
+      },
+      "id": "aers-webhook",
+      "name": "Webhook",
+      "type": "n8n-nodes-base.webhook",
+      "typeVersion": 2,
+      "position": [100, 300]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first();\nlet rawBody = '';\nif (item.binary && item.binary.data) {\n  const buf = await this.helpers.getBinaryDataBuffer(0, 'data');\n  rawBody = buf.toString('utf8');\n} else if (typeof item.json.rawBody === 'string') {\n  rawBody = item.json.rawBody;\n}\nreturn [{ json: { ...item.json, rawBody } }];"
+      },
+      "id": "aers-extract-raw-body",
+      "name": "Extract Raw Body",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [260, 300]
+    },
+    {
+      "parameters": {
+        "action": "hmac",
+        "type": "SHA256",
+        "value": "={{ $json.headers['x-aers-timestamp'] + '.' + $json.headers['x-aers-event-id'] + '.' + $json.rawBody }}",
+        "secret": "={{ $env.N8N_WEBHOOK_SECRET }}",
+        "dataPropertyName": "computed_hmac"
+      },
+      "id": "aers-crypto-hmac",
+      "name": "Compute HMAC",
+      "type": "n8n-nodes-base.crypto",
+      "typeVersion": 1,
+      "position": [420, 300]
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ 'sha256=' + $json.computed_hmac === $('Webhook').item.json.headers['x-aers-signature'] }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "aers-if-signature",
+      "name": "Signature Valid?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [640, 300]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": false, \"error\": \"Invalid signature\" } }}",
+        "options": {
+          "responseCode": 401
+        }
+      },
+      "id": "aers-resp-401",
+      "name": "Respond 401",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [860, 520]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AERS_SUPABASE_URL + '/functions/v1/n8n_idempotency' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-aers-idempotency-secret",
+              "value": "={{ $env.N8N_IDEMPOTENCY_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  action: 'acquire',\n  event_id: $('Webhook').item.json.body.event_id,\n  idempotency_key: $('Webhook').item.json.body.idempotency_key,\n  accident_id: $('Webhook').item.json.body.accident.id\n} }}",
+        "options": {}
+      },
+      "id": "aers-acquire",
+      "name": "Acquire Idempotency",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [860, 220],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "rules": {
+          "values": [
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.decision }}",
+                    "rightValue": "DUPLICATE_COMPLETED",
+                    "operator": {
+                      "type": "string",
+                      "operation": "equals"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "DUPLICATE_COMPLETED"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.decision === 'DUPLICATE_IN_PROGRESS' || $json.decision === 'CONFLICT' }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "RETRYABLE_CONFLICT"
+            },
+            {
+              "conditions": {
+                "options": {
+                  "caseSensitive": true,
+                  "leftValue": "",
+                  "typeValidation": "strict"
+                },
+                "conditions": [
+                  {
+                    "leftValue": "={{ $json.decision === 'ACCEPT_NEW' || $json.decision === 'ACCEPT_RETRY' }}",
+                    "rightValue": true,
+                    "operator": {
+                      "type": "boolean",
+                      "operation": "true"
+                    }
+                  }
+                ],
+                "combinator": "and"
+              },
+              "renameOutput": true,
+              "outputKey": "ACCEPTED"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "aers-switch-decision",
+      "name": "Check Decision",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3,
+      "position": [1080, 220]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"accepted\": true, \"duplicate\": true, \"decision\": $json.decision } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "aers-resp-dup-200",
+      "name": "Respond 200 Duplicate",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1320, 40]
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"accepted\": false, \"retryable\": true, \"decision\": $json.decision } }}",
+        "options": {
+          "responseCode": 409
+        }
+      },
+      "id": "aers-resp-409",
+      "name": "Respond 409 Retryable",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [1320, 180]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AERS_SUPABASE_URL + '/functions/v1/n8n_idempotency' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-aers-idempotency-secret",
+              "value": "={{ $env.N8N_IDEMPOTENCY_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  action: 'claim_notifications',\n  accident_id: $('Webhook').item.json.body.accident.id,\n  execution_token: $('Acquire Idempotency').item.json.execution_token,\n  notification_ids: ($('Webhook').item.json.body.notifications || []).map((n) => n.notification_id)\n} }}",
+        "options": {}
+      },
+      "id": "aers-claim-notifs",
+      "name": "Claim Notifications",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [1320, 340],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ Array.isArray($json.notifications) && $json.notifications.length > 0 }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "aers-if-has-notifs",
+      "name": "Has Claimed Notifications?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [1540, 340]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "notifications",
+        "options": {}
+      },
+      "id": "aers-split-notifs",
+      "name": "Split Notifications",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [1760, 220]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "aers-loop-notifs",
+      "name": "Loop Notifications",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [1980, 220]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AERS_SUPABASE_URL + '/functions/v1/n8n_idempotency' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-aers-idempotency-secret",
+              "value": "={{ $env.N8N_IDEMPOTENCY_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  action: 'begin_call',\n  notification_id: $json.notification_id,\n  execution_token: $('Acquire Idempotency').item.json.execution_token,\n  dispatch_claim_token: $json.dispatch_claim_token,\n  provider_name: 'simulated'\n} }}",
+        "options": {}
+      },
+      "id": "aers-begin-call",
+      "name": "Begin Provider Call",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2200, 140],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.allowed === true && $json.already_initiated === false }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "aers-if-call-allowed",
+      "name": "Call Allowed?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [2420, 140]
+    },
+    {
+      "parameters": {
+        "jsCode": "const item = $input.first().json;\nreturn [{\n  json: {\n    notification_id: item.notification_id,\n    dispatch_claim_token: $('Loop Notifications').item.json.dispatch_claim_token,\n    provider_name: 'simulated',\n    outcome: 'sent',\n    provider_call_id: 'sim-' + item.call_attempt_id\n  }\n}];"
+      },
+      "id": "aers-sim-contact-call",
+      "name": "Simulate Contact Call",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2640, 80]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AERS_SUPABASE_URL + '/functions/v1/n8n_idempotency' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-aers-idempotency-secret",
+              "value": "={{ $env.N8N_IDEMPOTENCY_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  action: 'record_result',\n  notification_id: $json.notification_id,\n  execution_token: $('Acquire Idempotency').item.json.execution_token,\n  dispatch_claim_token: $json.dispatch_claim_token,\n  outcome: $json.outcome,\n  provider_name: $json.provider_name,\n  provider_call_id: $json.provider_call_id\n} }}",
+        "options": {}
+      },
+      "id": "aers-record-result",
+      "name": "Record Provider Result",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2860, 80],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AERS_SUPABASE_URL + '/functions/v1/n8n_idempotency' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-aers-idempotency-secret",
+              "value": "={{ $env.N8N_IDEMPOTENCY_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  action: 'find_hospitals',\n  accident_id: $('Webhook').item.json.body.accident.id,\n  execution_token: $('Acquire Idempotency').item.json.execution_token,\n  limit: 3\n} }}",
+        "options": {}
+      },
+      "id": "aers-find-hospitals",
+      "name": "Find Nearest Hospitals",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2200, 420],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "hospitals",
+        "options": {}
+      },
+      "id": "aers-split-hospitals",
+      "name": "Split Hospitals",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [2420, 420]
+    },
+    {
+      "parameters": {
+        "batchSize": 1,
+        "options": {}
+      },
+      "id": "aers-loop-hospitals",
+      "name": "Loop Over Hospitals",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [2640, 420]
+    },
+    {
+      "parameters": {
+        "jsCode": "const hospital = $input.first().json;\nconst name = String(hospital.hospital_name || '');\nconst isWest = name.toLowerCase().includes('west');\nconst outcome = isWest ? 'accepted' : 'no_answer';\nreturn [{\n  json: {\n    hospital_id: hospital.hospital_id || hospital.id,\n    hospital_name: hospital.hospital_name,\n    hospital_phone: hospital.emergency_phone || null,\n    outcome,\n    dispatch_reference: isWest ? 'SIM-HOSP-ACK-' + Date.now() : null\n  }\n}];"
+      },
+      "id": "aers-sim-hospital",
+      "name": "Simulate Hospital Acknowledgement",
+      "type": "n8n-nodes-base.code",
+      "typeVersion": 2,
+      "position": [2860, 340]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AERS_SUPABASE_URL + '/functions/v1/n8n_idempotency' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-aers-idempotency-secret",
+              "value": "={{ $env.N8N_IDEMPOTENCY_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  action: 'record_hospital',\n  accident_id: $('Webhook').item.json.body.accident.id,\n  execution_token: $('Acquire Idempotency').item.json.execution_token,\n  hospital_id: $json.hospital_id,\n  hospital_name: $json.hospital_name,\n  hospital_phone: $json.hospital_phone,\n  outcome: $json.outcome,\n  dispatch_reference: $json.dispatch_reference\n} }}",
+        "options": {}
+      },
+      "id": "aers-record-hospital",
+      "name": "Record Hospital Dispatch",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3080, 340],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "conditions": {
+          "boolean": [
+            {
+              "value1": "={{ $json.accepted === true }}",
+              "value2": true
+            }
+          ]
+        }
+      },
+      "id": "aers-if-hospital-ack",
+      "name": "Hospital Acknowledged?",
+      "type": "n8n-nodes-base.if",
+      "typeVersion": 1,
+      "position": [3300, 340]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AERS_SUPABASE_URL + '/functions/v1/n8n_idempotency' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-aers-idempotency-secret",
+              "value": "={{ $env.N8N_IDEMPOTENCY_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  action: 'complete',\n  idempotency_key: $('Webhook').item.json.body.idempotency_key,\n  execution_token: $('Acquire Idempotency').item.json.execution_token\n} }}",
+        "options": {}
+      },
+      "id": "aers-complete-accepted",
+      "name": "Complete Execution (Accepted)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [3540, 240],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": true, \"hospital_accepted\": true, \"hospital_name\": $('Record Hospital Dispatch').item.json.hospital_name } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "aers-resp-accepted",
+      "name": "Hospital Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [3760, 240]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "={{ $env.AERS_SUPABASE_URL + '/functions/v1/n8n_idempotency' }}",
+        "sendHeaders": true,
+        "headerParameters": {
+          "parameters": [
+            {
+              "name": "x-aers-idempotency-secret",
+              "value": "={{ $env.N8N_IDEMPOTENCY_SECRET }}"
+            }
+          ]
+        },
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ {\n  action: 'complete',\n  idempotency_key: $('Webhook').item.json.body.idempotency_key,\n  execution_token: $('Acquire Idempotency').item.json.execution_token\n} }}",
+        "options": {}
+      },
+      "id": "aers-complete-none",
+      "name": "Complete Execution (No Hospital)",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.2,
+      "position": [2860, 560],
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "respondWith": "json",
+        "responseBody": "={{ { \"success\": true, \"hospital_accepted\": false } }}",
+        "options": {
+          "responseCode": 200
+        }
+      },
+      "id": "aers-resp-none",
+      "name": "No Hospital Accepted",
+      "type": "n8n-nodes-base.respondToWebhook",
+      "typeVersion": 1,
+      "position": [3080, 560]
+    }
+  ],
+  "connections": {
+    "Webhook": {
+      "main": [
+        [{ "node": "Extract Raw Body", "type": "main", "index": 0 }]
+      ]
+    },
+    "Extract Raw Body": {
+      "main": [
+        [{ "node": "Compute HMAC", "type": "main", "index": 0 }]
+      ]
+    },
+    "Compute HMAC": {
+      "main": [
+        [{ "node": "Signature Valid?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Signature Valid?": {
+      "main": [
+        [{ "node": "Acquire Idempotency", "type": "main", "index": 0 }],
+        [{ "node": "Respond 401", "type": "main", "index": 0 }]
+      ]
+    },
+    "Acquire Idempotency": {
+      "main": [
+        [{ "node": "Check Decision", "type": "main", "index": 0 }]
+      ]
+    },
+    "Check Decision": {
+      "main": [
+        [{ "node": "Respond 200 Duplicate", "type": "main", "index": 0 }],
+        [{ "node": "Respond 409 Retryable", "type": "main", "index": 0 }],
+        [{ "node": "Claim Notifications", "type": "main", "index": 0 }]
+      ]
+    },
+    "Claim Notifications": {
+      "main": [
+        [{ "node": "Has Claimed Notifications?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Has Claimed Notifications?": {
+      "main": [
+        [{ "node": "Split Notifications", "type": "main", "index": 0 }],
+        [{ "node": "Find Nearest Hospitals", "type": "main", "index": 0 }]
+      ]
+    },
+    "Split Notifications": {
+      "main": [
+        [{ "node": "Loop Notifications", "type": "main", "index": 0 }]
+      ]
+    },
+    "Loop Notifications": {
+      "main": [
+        [{ "node": "Find Nearest Hospitals", "type": "main", "index": 0 }],
+        [{ "node": "Begin Provider Call", "type": "main", "index": 0 }]
+      ]
+    },
+    "Begin Provider Call": {
+      "main": [
+        [{ "node": "Call Allowed?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Call Allowed?": {
+      "main": [
+        [{ "node": "Simulate Contact Call", "type": "main", "index": 0 }],
+        [{ "node": "Loop Notifications", "type": "main", "index": 0 }]
+      ]
+    },
+    "Simulate Contact Call": {
+      "main": [
+        [{ "node": "Record Provider Result", "type": "main", "index": 0 }]
+      ]
+    },
+    "Record Provider Result": {
+      "main": [
+        [{ "node": "Loop Notifications", "type": "main", "index": 0 }]
+      ]
+    },
+    "Find Nearest Hospitals": {
+      "main": [
+        [{ "node": "Split Hospitals", "type": "main", "index": 0 }]
+      ]
+    },
+    "Split Hospitals": {
+      "main": [
+        [{ "node": "Loop Over Hospitals", "type": "main", "index": 0 }]
+      ]
+    },
+    "Loop Over Hospitals": {
+      "main": [
+        [{ "node": "Complete Execution (No Hospital)", "type": "main", "index": 0 }],
+        [{ "node": "Simulate Hospital Acknowledgement", "type": "main", "index": 0 }]
+      ]
+    },
+    "Simulate Hospital Acknowledgement": {
+      "main": [
+        [{ "node": "Record Hospital Dispatch", "type": "main", "index": 0 }]
+      ]
+    },
+    "Record Hospital Dispatch": {
+      "main": [
+        [{ "node": "Hospital Acknowledged?", "type": "main", "index": 0 }]
+      ]
+    },
+    "Hospital Acknowledged?": {
+      "main": [
+        [{ "node": "Complete Execution (Accepted)", "type": "main", "index": 0 }],
+        [{ "node": "Loop Over Hospitals", "type": "main", "index": 0 }]
+      ]
+    },
+    "Complete Execution (Accepted)": {
+      "main": [
+        [{ "node": "Hospital Accepted", "type": "main", "index": 0 }]
+      ]
+    },
+    "Complete Execution (No Hospital)": {
+      "main": [
+        [{ "node": "No Hospital Accepted", "type": "main", "index": 0 }]
+      ]
+    }
+  },
+  "active": false,
+  "settings": {
+    "executionOrder": "v1"
+  }
+}
