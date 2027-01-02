@@ -501,5 +501,21 @@
       // and column/key alignment. Set to "null" to emit raw, unformatted SQL.
       // "format_options": "{\"keywordCase\":\"upper\",\"indent\":2,\"maxWidth\":180,\"commaStyle\":\"trailing\"}",
     }
+  },
+
+  "functions": {
+    "notify_emergency": { "verify_jwt": true },
+    "resolve_incident": { "verify_jwt": true },
+    "deactivate_account": { "verify_jwt": true },
+    "reactivate_account": { "verify_jwt": true },
+    "delete_account": { "verify_jwt": true },
+    "incident_updates": { "verify_jwt": true },
+    "n8n_idempotency": { "verify_jwt": false },
+    "process_notification_queue": { "verify_jwt": false },
+    "reconcile_account_deletions": { "verify_jwt": false },
+    "device_management": { "verify_jwt": false },
+    "report_accident": { "verify_jwt": false },
+    "provider_callback": { "verify_jwt": false },
+    "reconcile_notifications": { "verify_jwt": false }
   }
 }

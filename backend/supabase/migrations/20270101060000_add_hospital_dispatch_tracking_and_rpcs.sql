@@ -30,7 +30,7 @@ CREATE OR REPLACE FUNCTION public.find_nearest_hospitals_for_accident(
 RETURNS JSONB
 LANGUAGE plpgsql
 SECURITY DEFINER
-SET search_path = public, pg_temp
+SET search_path = public, extensions, pg_temp
 AS $$
 DECLARE
     v_exec_accident_id UUID;

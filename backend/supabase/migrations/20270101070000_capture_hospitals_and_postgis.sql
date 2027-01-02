@@ -62,13 +62,21 @@ $$;
 
 
 -- 2. Idempotent hospitals table, constraints, and indexes
+DO $$
+BEGIN
+    IF EXISTS (SELECT 1 FROM pg_namespace WHERE nspname = 'extensions') THEN
+        EXECUTE 'SET LOCAL search_path = public, extensions';
+    END IF;
+END;
+$$;
+
 CREATE TABLE IF NOT EXISTS public.hospitals (
     id UUID PRIMARY KEY DEFAULT gen_random_uuid(),
     hospital_name TEXT NOT NULL,
     address TEXT NOT NULL,
     latitude DOUBLE PRECISION NOT NULL,
     longitude DOUBLE PRECISION NOT NULL,
-    location public.geography(Point, 4326) NOT NULL,
+    location geography(Point, 4326) NOT NULL,
     emergency_phone TEXT NOT NULL,
     has_emergency_department BOOLEAN NOT NULL DEFAULT TRUE,
     is_active BOOLEAN NOT NULL DEFAULT TRUE,
@@ -114,7 +122,7 @@ END;
 $$;
 
 
--- 4. Nearest-hospital query function (uses public schema where PostGIS 3.7.0 is installed)
+-- 4. Nearest-hospital query function (compatible with PostGIS in public or extensions)
 CREATE OR REPLACE FUNCTION public.find_nearest_hospitals(
     p_latitude DOUBLE PRECISION,
     p_longitude DOUBLE PRECISION,
@@ -128,7 +136,7 @@ RETURNS TABLE(
 )
 LANGUAGE sql
 STABLE
-SET search_path = public, pg_temp
+SET search_path = public, extensions, pg_temp
 AS $$
     SELECT
         h.id,
@@ -144,10 +152,12 @@ AS $$
     FROM public.hospitals h
     WHERE h.is_active = TRUE
       AND h.has_emergency_department = TRUE
-    ORDER BY h.location <-> ST_SetSRID(
-        ST_MakePoint(p_longitude, p_latitude),
-        4326
-    )::geography
+    ORDER BY
+        h.location <-> ST_SetSRID(
+            ST_MakePoint(p_longitude, p_latitude),
+            4326
+        )::geography,
+        h.id ASC
     LIMIT LEAST(GREATEST(p_limit, 1), 20);
 $$;
 
