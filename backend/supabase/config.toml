@@ -1,0 +1,36 @@
+# Supabase Edge Functions gateway JWT verification configuration.
+# Functions with verify_jwt = false enforce their own server-side authentication
+# (shared secrets or per-device cryptographic key hashes).
+
+[functions.notify_emergency]
+verify_jwt = true
+
+[functions.resolve_incident]
+verify_jwt = true
+
+[functions.deactivate_account]
+verify_jwt = true
+
+[functions.reactivate_account]
+verify_jwt = true
+
+[functions.delete_account]
+verify_jwt = true
+
+[functions.n8n_idempotency]
+verify_jwt = false
+
+[functions.process_notification_queue]
+verify_jwt = false
+
+[functions.reconcile_account_deletions]
+verify_jwt = false
+
+[functions.device_management]
+verify_jwt = false
+
+[functions.report_accident]
+verify_jwt = false
+
+[functions.incident_updates]
+verify_jwt = true
