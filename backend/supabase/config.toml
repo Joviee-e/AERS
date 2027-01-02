@@ -34,3 +34,9 @@ verify_jwt = false
 
 [functions.incident_updates]
 verify_jwt = true
+
+[functions.provider_callback]
+verify_jwt = false
+
+[functions.reconcile_notifications]
+verify_jwt = false

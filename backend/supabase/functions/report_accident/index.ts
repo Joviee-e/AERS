@@ -45,6 +45,7 @@ export interface ReportAccidentDeps {
   reportAccidentAtomic: (
     params: ReportAccidentParams,
   ) => Promise<{ data: Record<string, unknown> | null; error: string | null }>;
+  wakeOutboxWorker?: () => Promise<void>;
   nowMs?: () => number;
 }
 
@@ -335,6 +336,14 @@ export function createReportAccidentHandler(deps: ReportAccidentDeps) {
     }
 
     const status = data.created === true ? 201 : 200;
+    if (data.created === true && deps.wakeOutboxWorker) {
+      try {
+        await deps.wakeOutboxWorker();
+      } catch {
+        // Best-effort wakeup only; outbox row is durably persisted for worker pickup.
+      }
+    }
+
     return jsonResponse(
       {
         success: true,
@@ -396,6 +405,28 @@ function createRuntimeDeps(): ReportAccidentDeps {
         data: (data ?? null) as Record<string, unknown> | null,
         error: null,
       };
+    },
+    async wakeOutboxWorker() {
+      const workerUrl = Deno.env.get("NOTIFICATION_WORKER_URL")?.trim();
+      const workerSecret = Deno.env.get("NOTIFICATION_WORKER_SECRET")?.trim();
+      if (!workerUrl || !workerSecret) {
+        return;
+      }
+      const controller = new AbortController();
+      const timer = setTimeout(() => controller.abort(), 1500);
+      try {
+        await fetch(workerUrl, {
+          method: "POST",
+          headers: {
+            "Content-Type": "application/json",
+            "x-worker-secret": workerSecret,
+          },
+          body: JSON.stringify({ batch_size: 10 }),
+          signal: controller.signal,
+        });
+      } finally {
+        clearTimeout(timer);
+      }
     },
   };
 }
